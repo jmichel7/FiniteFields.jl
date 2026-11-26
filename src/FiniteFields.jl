@@ -69,7 +69,7 @@ julia> degree(a)
 julia> length(F) # p^n
 8
 
-julia> log(a) # such that a==Z(p^n)^log(a)
+julia> log(a) # such that a==Z(char(a)^degree(a))^log(a)
 5
 
 julia> a in F
@@ -264,6 +264,7 @@ Base.length(F::GF)=F.q
 struct FFE{p}<:Number
   i::UInt16  # represents Z(field.q)^i
   Fi::UInt16 # where field=FFvec[Fi]
+  global _FFE(p,i,Fi)=new{p}(i,Fi)
 end
 
 prime(x::FFE)=iszero(x.Fi)
@@ -338,14 +339,14 @@ GF(q)=@inbounds FFvec[iFF(q)]
 
 Base.show(io::IO,F::GF)=print(io,"GF(",char(F),"^",degree(F),")")
 
-@inline clone(x::FFE{p},i) where p=FFE{p}(i,x.Fi)
+@inline clone(x::FFE{p},i) where p=_FFE(p,i,x.Fi)
 
 Base.iszero(x::FFE{p}) where p=x.Fi==0 && x.i==0
 
 Base.:^(a::FFE{p},n::Integer) where p=prime(a) ? 
   clone(a,powermod(a.i,n,p)) : lower(clone(a,mod(widen(a.i)*n,sizefield(a)-1)))
 
-Base.rand(F::GF)=FFE{F.p}(rand(0:F.q-1),F.d==1 ? 0 : iFF(F.q))
+Base.rand(F::GF)=(i=rand(0:F.q-1); i==0 ? zero(F) : Z(F.q)^(i-1))
 Base.rand(F::GF,n::Int...)=[rand(F) for _ in fill(0,n...)]
 Base.rand(::Type{FFE{p}},n::Integer...) where p=FFE{p}.(rand(0:p-1,n...),0)
 
@@ -377,8 +378,8 @@ FFE{2}: Z₄
 function Z(q)
   Fi=iFF(q)
   F=FFvec[Fi]
-  if F.d==1 FFE{F.p}(F.dict[2],0)
-  else FFE{F.p}(1,Fi)
+  if F.d==1 _FFE(F.p,F.dict[2],0)
+  else _FFE(F.p,1,Fi)
   end
 end
 
@@ -392,12 +393,12 @@ Base.promote_rule(::Type{FFE{p}},::Type{<:Integer}) where p=FFE{p}
 Base.promote_rule(::Type{FFE{p}},::Type{<:Rational{<:Integer}}) where p=FFE{p}
 
 Base.copy(a::FFE{p}) where p=clone(a,a.i)
-Base.one(::Type{FFE{p}}) where p=FFE{p}(1,0)
-Base.one(::FFE{p}) where p=FFE{p}(1,0)
-Base.one(F::GF)=FFE{F.p}(1,0)
-Base.zero(::Type{FFE{p}}) where p=FFE{p}(0,0)
-Base.zero(::FFE{p}) where p=FFE{p}(0,0)
-Base.zero(F::GF)=FFE{F.p}(0,0)
+Base.one(::Type{FFE{p}}) where p=_FFE(p,1,0)
+Base.one(::FFE{p}) where p=_FFE(p,1,0)
+Base.one(F::GF)=_FFE(F.p,1,0)
+Base.zero(::Type{FFE{p}}) where p=_FFE(p,0,0)
+Base.zero(::FFE{p}) where p=_FFE(p,0,0)
+Base.zero(F::GF)=_FFE(F.p,0,0)
 Base.abs(a::FFE)=a
 Base.conj(a::FFE)=a
 Base.gcd(x::FFE,::FFE)=one(x)
@@ -410,7 +411,8 @@ function Base.cmp(x::FFE, y::FFE)
 end
 
 Base.isless(x::FFE, y::FFE)=cmp(x,y)==-1
-Base.:(==)(x::FFE, y::FFE)=x.i==y.i && x.Fi==y.Fi
+Base.:(==)(x::FFE{p}, y::FFE{p})where p=x.i==y.i && x.Fi==y.Fi
+Base.:(==)(x::FFE{p}, y::FFE{q})where{p,q}=false
 
 function Base.show(io::IO, ::MIME"text/plain", x::FFE{p})where p
   if !haskey(io,:typeinfo) print(io,typeof(x),": ") end
@@ -443,7 +445,7 @@ end
 function primeFFE(p,i) # assumes i is already modp and p prime
   Fi=iFF(p)
   if FFvec[Fi].d!=1 error("$p should be prime") end
-  FFE{p}(i,0)
+  _FFE(p,i,0)
 end
 
 """
@@ -451,7 +453,7 @@ end
 returns the reduction mod `p` of `i`, an element of the prime field `𝔽ₚ`.
 """
 FFE{p}(i::Integer) where p=primeFFE(p,mod(i,p))
-FFE{p}(i::Mod) where p=primeFFE(Int(i.n),i.val)
+FFE{p}(i::Mod) where p=primeFFE(p,i.val)
 
 function FFE{p}(i::Rational{<:Integer})where p
   primeFFE(p,mod(invmod(denominator(i),p)*numerator(i),p))
@@ -480,7 +482,7 @@ end
 @inline function promote_field(iF::Integer,x::FFE{p})where {p}
   q=sizefield(x)
   @inbounds nq=FFvec[iF].q
-  FFE{p}(log(x)*div(nq-1,q-1),iF)
+  _FFE(p,log(x)*div(nq-1,q-1),iF)
 end
   
 function promote_field(x::FFE{p},y::FFE{p})where p
@@ -551,8 +553,8 @@ function lower(x::FFE{p}) where p # x is never prime here
 @inbounds actual_degree=F.dict[1+x.i]
   if actual_degree==F.d return x end
   newi=div(x.i,div(sizefield(x)-1,p^actual_degree-1))
-  if actual_degree==1 FFE{p}(GF(p).dict[newi+1],0)
-  else FFE{p}(newi,iFF(p^actual_degree))
+  if actual_degree==1 _FFE(p,GF(p).dict[newi+1],0)
+  else _FFE(p,newi,iFF(p^actual_degree))
   end
 end
 
