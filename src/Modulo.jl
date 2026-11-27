@@ -29,7 +29,7 @@ Mod{UInt64}: 5₂₀
 julia> a*2
 Mod{UInt64}: 6₂₀
 
-julia> a+1//3 # the denominator of the fraction needs to be inveritble mod. 20
+julia> a+1//3 # the denominator of the fraction needs to be invertible mod. 20
 Mod{UInt64}: 10₂₀
 
 julia> Integer(a) # get back an integer from a
@@ -68,10 +68,14 @@ Base.promote(b::Mod,a::Union{Integer,Rational{<:Integer}})=(b,Mod(a,b.n))
 #Base.promote(a,b::Mod)=(a*one(b),one(a)*b)
 Base.zero(n::Mod)=Mod(0,n.n)
 Base.one(n::Mod)=Mod(1,n.n)
-Base.one(::Type{<:Mod})=Mod_(unsigned(1),unsigned(0))
+function Base.one(T::Type{<:Mod})
+ error("cannot compute one($T): does not know modulo what")
+end
 Base.isone(n::Mod)=isone(n.val) || isone(n.n)
 Base.:(==)(x::Mod,y::Mod)=x.n==y.n && x.val==y.val
 Base.:(==)(x::Mod,y::Integer)=x==Mod(y,x.n)
+Base.hash(x::Mod,h::UInt)=hash((x.val,x.n),h)
+
 function Base.:+(x::Mod, y::Mod)
   if x.n!=y.n  error("moduli") end
   res=x.val+y.val
@@ -84,6 +88,8 @@ Base.:-(x::Mod)=iszero(x) ? x : Mod(x.n-x.val,x.n)
 Base.:-(x::Mod, y::Mod)=x+(-y)
 Base.:/(x::Mod,y::Mod)=x*inv(y)
 Base.:/(x::Mod,y::Number)=x*inv(Mod(y,x.n))
+Base.://(x::Mod,y::Mod)=x*inv(y)
+Base.://(x::Mod,y::Number)=x*inv(Mod(y,x.n))
 Base.inv(x::Mod)=Mod(invmod(x.val,x.n),x.n)
 Base.:^(x::Mod,m::Integer)=m>=0 ? Base.power_by_squaring(x,m) :
                                   Base.power_by_squaring(inv(x),-m)
@@ -113,16 +119,11 @@ function Base.show(io::IO, m::Mod)
   end
 end
 
+using Primes: divisors, totient
 function order(x::Mod)
   d=gcd(x.val,x.n)
   if d!=1 error("$x should be invertible") end
-  o=1
-  res=x
-  while true
-   if res.val<=1 return o end
-   o+=1
-   res*=x
-  end
+  Int(minimum(filter(d->powermod(x.val,d,x.n)==1,divisors(totient(x.n)))))
 end
 
 end

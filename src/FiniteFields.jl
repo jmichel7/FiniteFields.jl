@@ -5,7 +5,7 @@ compatibility   with  GAP  is  the  motivation  not  to  use  the  existing
 slower for prime fields and faster for composite fields. Like GAP3, we only
 implement fields of order less than 2^16.
 
-The only dependency of this package is the package `Primes`.
+The only non-stdlib dependency of this package is the package `Primes`.
 
 The  Galois field with  `p^n` elements is  obtained as [`GF`](@ref)`(p^n)`.
 All elements of Galois fields of characteristic `p` have the same type, the
@@ -232,6 +232,7 @@ const conway_polynomials=Dict{Tuple{Int,Int},Vector{Int}}(
 )
 
 function primitiveroot(p::Integer)
+  if p==2 return 1 end
   phi=totient(p) # the Euler φ
   1+findfirst(x->powermod(x,phi,p)==1 && 
      all(d->powermod(x,div(phi,d),p)!=1,keys(factor(phi))),2:p-1)::Int
@@ -253,7 +254,7 @@ struct GF # finite field with q=p^d elements
   dict::Vector{UInt16} # prime field: dict[i+1]=Z(q)^i others: degree
 end
 
-char(::Any)=0
+char(::Number)=0
 char(F::GF)=F.p
 degree(F::GF)=F.d
 Base.length(F::GF)=F.q
@@ -267,6 +268,7 @@ struct FFE{p}<:Number
   global _FFE(p,i,Fi)=new{p}(i,Fi)
 end
 
+Base.eltype(F::GF)=FFE{char(F)}
 prime(x::FFE)=iszero(x.Fi)
 field(x::FFE{p}) where p=@inbounds FFvec[prime(x) ? iFF(p) : x.Fi]
 char(::FFE{p}) where p=p
@@ -284,6 +286,7 @@ const FFvec=GF[]
 function iFF(q) # get index of 𝔽_q in FFvec from q (using FFi Dict)
   get!(FFi,q) do
     if q≥2^16 error(q,"≥2^16") end
+    if q<2 error(q," should be a prime power") end
     l=factor(q)
     if length(l)>1 error(q," should be a prime power") end
     p,n=first(l)
@@ -348,13 +351,13 @@ Base.:^(a::FFE{p},n::Integer) where p=prime(a) ?
 
 Base.rand(F::GF)=(i=rand(0:F.q-1); i==0 ? zero(F) : Z(F.q)^(i-1))
 Base.rand(F::GF,n::Int...)=[rand(F) for _ in fill(0,n...)]
-Base.rand(::Type{FFE{p}},n::Integer...) where p=FFE{p}.(rand(0:p-1,n...),0)
+Base.rand(::Type{FFE{p}},n::Integer...) where p=FFE{p}.(rand(0:p-1,n...))
 
 """
 `Z(p^d)`
 
 returns  a  generator  of  the  multiplicative  group  of  the finite field
-`𝔽_{pᵈ}`,  where    `p`  must  be  prime  and `pᵈ` smaller than `2¹⁵`. This
+`𝔽_{pᵈ}`,  where    `p`  must  be  prime  and `pᵈ` smaller than `2¹⁶`. This
 multiplicative  group  is  cyclic  thus  `Z(pᵈ)ᵃ`  runs  over it for `a` in
 `0:pᵈ-1`.  The zero  of the  field is  `0*Z(p)` (the  same as `0*Z(pᵈ)`; we
 automatically lower an element to the smallest field which contains it).
@@ -383,11 +386,31 @@ function Z(q)
   end
 end
 
-function elements(F::GF)
-  l=Z(length(F)).^(0:length(F)-2)
-  pushfirst!(l,0*Z(length(F)))
-  l
+struct FFIterator{p}
+  q::UInt16
 end
+
+Base.length(I::FFIterator)=I.q-1
+Base.eltype(I::FFIterator{p})where p=FFE{p}
+
+@inline function Base.iterate(I::FFIterator,st=0)
+  st==I.q-1 ? nothing : (Z(I.q)^st,st+1)
+end
+
+function Base.iterate(F::GF)
+  I=FFIterator{char(F)}(length(F))
+  zero(F),(I,0)
+end
+
+@inline function Base.iterate(F::GF,state)
+  I,Istate=state
+  d=iterate(I,Istate)
+  if isnothing(d) return nothing end
+  r,Istate=d
+  r,(I,Istate)
+end
+
+elements(F::GF)=vcat(zero(F),Z(length(F)).^(0:length(F)-2))
 
 Base.promote_rule(::Type{FFE{p}},::Type{<:Integer}) where p=FFE{p}
 Base.promote_rule(::Type{FFE{p}},::Type{<:Rational{<:Integer}}) where p=FFE{p}
@@ -404,15 +427,17 @@ Base.conj(a::FFE)=a
 Base.gcd(x::FFE,::FFE)=one(x)
 Base.gcd(x::AbstractVector{<:FFE})=one(x[1])
 
-function Base.cmp(x::FFE, y::FFE)
+function Base.cmp(x::FFE{p}, y::FFE{q})where{p,q}
+  l=cmp(p,q)
+  if !iszero(l) return l end
   l=cmp(sizefield(x),sizefield(y))
   if !iszero(l) return l end
   cmp(x.i,y.i)
 end
 
 Base.isless(x::FFE, y::FFE)=cmp(x,y)==-1
-Base.:(==)(x::FFE{p}, y::FFE{p})where p=x.i==y.i && x.Fi==y.Fi
-Base.:(==)(x::FFE{p}, y::FFE{q})where{p,q}=false
+Base.:(==)(x::FFE{p}, y::FFE{q})where{p,q}=p==q && x.i==y.i && x.Fi==y.Fi
+Base.hash(x::FFE{p},h::UInt)where p=prime(x) ? hash(Int(x),h) : hash((x.i,x.Fi,p),h)
 
 function Base.show(io::IO, ::MIME"text/plain", x::FFE{p})where p
   if !haskey(io,:typeinfo) print(io,typeof(x),": ") end
@@ -586,7 +611,7 @@ function LinearAlgebra.tr(x::FFE{p},F1::GF,F2::GF=GF(p))where p
   end
   res
 end
-LinearAlgebra.tr(::FFE)=error("usage: tr(x::FFE,F1::GF,F2::GF)")
+LinearAlgebra.tr(::FFE)=error("usage: tr(x::FFE,F1::GF[,F2::GF])")
 
 """
 `norm(x::FFE{p},F1::GF,F2::GF=GF(p))`
@@ -606,6 +631,6 @@ function LinearAlgebra.norm(x::FFE{p},F1::GF,F2::GF=GF(p))where p
   if !issubset(F2,F1) error(F2," must be a subfield of ",F1) end
   x^div(length(F1)-1,length(F2)-1)
 end
-LinearAlgebra.norm(::FFE)=error("usage: norm(x::FFE,F1::GF,F2::GF)")
+LinearAlgebra.norm(::FFE)=error("usage: norm(x::FFE,F1::GF[,F2::GF])")
 
 end
