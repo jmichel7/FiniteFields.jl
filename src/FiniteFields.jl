@@ -255,6 +255,7 @@ struct GF # finite field with q=p^d elements
 end
 
 char(::Number)=0
+char(::Type{T})where T=0
 char(F::GF)=F.p
 degree(F::GF)=F.d
 Base.length(F::GF)=F.q
