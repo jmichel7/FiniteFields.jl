@@ -79,8 +79,8 @@ Base.hash(x::Mod,h::UInt)=hash((x.val,x.n),h)
 function Base.:+(x::Mod, y::Mod)
   if x.n!=y.n  error("moduli") end
   res=x.val+y.val
-  if res>x.n res-=x.n end
-  Mod(res,x.n)
+  if res<x.val || res>=x.n res-=x.n end # res<x.val detects unsigned wraparound
+  Mod_(res,x.n)
 end
 
 Base.:*(x::Mod, y::Mod)=x.n!=y.n ? error("moduli") : Mod(widemul(x.val,y.val),x.n)
@@ -91,8 +91,12 @@ Base.:/(x::Mod,y::Number)=x*inv(Mod(y,x.n))
 Base.://(x::Mod,y::Mod)=x*inv(y)
 Base.://(x::Mod,y::Number)=x*inv(Mod(y,x.n))
 Base.inv(x::Mod)=Mod(invmod(x.val,x.n),x.n)
-Base.:^(x::Mod,m::Integer)=m>=0 ? Base.power_by_squaring(x,m) :
-                                  Base.power_by_squaring(inv(x),-m)
+function Base.:^(x::Mod,m::Integer)
+  if m>=0 return Base.power_by_squaring(x,m) end
+  y=inv(x)
+  Base.power_by_squaring(y,-(m+1))*y
+end
+
 Base.cmp(x::Mod,y::Mod)=cmp(x.val,y.val)
 Base.gcd(x::Mod,y::Mod)=Mod(gcd(x.val,y.val),x.n)
 Base.isless(x::Mod,y::Mod)=cmp(x,y)==-1
@@ -119,11 +123,18 @@ function Base.show(io::IO, m::Mod)
   end
 end
 
-using Primes: divisors, totient
+using Primes: factor, totient
 function order(x::Mod)
   d=gcd(x.val,x.n)
   if d!=1 error("$x should be invertible") end
-  Int(minimum(filter(d->powermod(x.val,d,x.n)==1,divisors(totient(x.n)))))
+  if isone(x) return 1 end
+  res=totient(x.n)
+  for p in keys(factor(res))
+    while res>1 && res%p==0 && powermod(x.val,div(res,p),x.n)==1
+      res=div(res,p)
+    end
+  end
+  Int(res)
 end
 
 end

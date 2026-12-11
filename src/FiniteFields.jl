@@ -231,11 +231,13 @@ const conway_polynomials=Dict{Tuple{Int,Int},Vector{Int}}(
 (251, 1) => [245], (251, 2) => [6, 242],
 )
 
+# primitive root for a prime p
 function primitiveroot(p::Integer)
   if p==2 return 1 end
   phi=totient(p) # the Euler φ
+  prime_divisors=keys(factor(phi))
   1+findfirst(x->powermod(x,phi,p)==1 && 
-     all(d->powermod(x,div(phi,d),p)!=1,keys(factor(phi))),2:p-1)::Int
+     all(d->powermod(x,div(phi,d),p)!=1,prime_divisors),2:p-1)::Int
 end
 
 function conway_polynomial(p,n=1)
@@ -347,8 +349,13 @@ Base.show(io::IO,F::GF)=print(io,"GF(",char(F),"^",degree(F),")")
 
 Base.iszero(x::FFE{p}) where p=x.Fi==0 && x.i==0
 
-Base.:^(a::FFE{p},n::Integer) where p=prime(a) ? 
-  clone(a,powermod(a.i,n,p)) : lower(clone(a,mod(widen(a.i)*n,sizefield(a)-1)))
+function Base.:^(a::FFE{p},n::Integer) where p
+  if prime(a) return clone(a,powermod(a.i,n,p)) end
+  lower(clone(a,mod(widen(a.i)*n,sizefield(a)-1)))
+  q1=sizefield(a)-1
+  e=-65535<=n<=65535 ? widen(a.i)*n : a.i*rem(n,q1)
+  lower(clone(a,mod(e,q1)))
+end
 
 Base.rand(F::GF)=(i=rand(0:F.q-1); i==0 ? zero(F) : Z(F.q)^(i-1))
 Base.rand(F::GF,n::Int...)=[rand(F) for _ in fill(0,n...)]
@@ -394,13 +401,20 @@ end
 Base.length(I::FFIterator)=I.q-1
 Base.eltype(I::FFIterator{p})where p=FFE{p}
 
-@inline function Base.iterate(I::FFIterator,st=0)
-  st==I.q-1 ? nothing : (Z(I.q)^st,st+1)
+@inline function Base.iterate(I::FFIterator{p}) where p
+  iterate(I,(Z(I.q),zero(FFE{p}),0))
 end
 
+@inline function Base.iterate(I::FFIterator,state)
+  z,x,st=state
+  if st==I.q-1 return nothing end
+  x=iszero(x) ? one(z) : x*z
+  x,(z,x,st+1)
+end
 function Base.iterate(F::GF)
   I=FFIterator{char(F)}(length(F))
-  zero(F),(I,0)
+  z=Z(length(F))
+  zero(F),(I,(z,zero(F),0))
 end
 
 @inline function Base.iterate(F::GF,state)
@@ -411,7 +425,21 @@ end
   r,(I,Istate)
 end
 
-elements(F::GF)=vcat(zero(F),Z(length(F)).^(0:length(F)-2))
+function elements(F::GF)
+  if F.d!=1 return vcat(zero(F),Z(length(F)).^(0:length(F)-2)) end
+  _elements(F,Val(char(F)))
+end
+function _elements(F::GF,::Val{p}) where p
+  res=Vector{FFE{p}}(undef,length(F))
+  z=Z(length(F))::FFE{p}
+  x=zero(F)::FFE{p}
+  res[1]=x
+  for i in 2:length(F)
+    x=iszero(x) ? one(z) : x*z
+    res[i]=x
+  end
+  res
+end
 
 Base.promote_rule(::Type{FFE{p}},::Type{<:Integer}) where p=FFE{p}
 Base.promote_rule(::Type{FFE{p}},::Type{<:Rational{<:Integer}}) where p=FFE{p}
@@ -425,8 +453,14 @@ Base.zero(::FFE{p}) where p=_FFE(p,0,0)
 Base.zero(F::GF)=_FFE(F.p,0,0)
 Base.abs(a::FFE)=a
 Base.conj(a::FFE)=a
-Base.gcd(x::FFE,::FFE)=one(x)
-Base.gcd(x::AbstractVector{<:FFE})=one(x[1])
+Base.gcd(x::FFE,y::FFE)=iszero(x) && iszero(y) ? zero(x) : one(x)
+function Base.gcd(x::AbstractVector{<:FFE})
+  g=zero(first(x))
+  for a in x
+    if !iszero(a) return one(a) end
+  end
+  g
+end
 
 function Base.cmp(x::FFE{p}, y::FFE{q})where{p,q}
   l=cmp(p,q)
@@ -445,9 +479,10 @@ function Base.show(io::IO, ::MIME"text/plain", x::FFE{p})where p
   show(io,x)
 end
 
+const sup=Dict(zip("0123456789","⁰¹²³⁴⁵⁶⁷⁸⁹"))
+const sub=Dict(zip("0123456789,()","₀₁₂₃₄₅₆₇₈₉‚₍₎"))
+
 function Base.show(io::IO, x::FFE{p})where p
-  sup=Dict(zip("0123456789","⁰¹²³⁴⁵⁶⁷⁸⁹"))
-  sub=Dict(zip("0123456789,()","₀₁₂₃₄₅₆₇₈₉‚₍₎"))
   if !get(io,:limit,false)
     if iszero(x) print(io,"0*Z(",char(x),")")
     else print(io,"Z(",char(x))
@@ -479,10 +514,11 @@ end
 returns the reduction mod `p` of `i`, an element of the prime field `𝔽ₚ`.
 """
 FFE{p}(i::Integer) where p=primeFFE(p,mod(i,p))
-FFE{p}(i::Mod) where p=primeFFE(p,i.val)
+FFE{p}(i::Mod) where p=primeFFE(p,mod(i.val,p))
 
 function FFE{p}(i::Rational{<:Integer})where p
-  primeFFE(p,mod(invmod(denominator(i),p)*numerator(i),p))
+  num=mod(numerator(i),p)
+  primeFFE(p,mod(widemul(invmod(denominator(i),p),num),p))
 end
 
 FFE{p}(x::FFE{p}) where p=x
